@@ -15,7 +15,7 @@ from data.seed import PLOTS, generate_seed_data
 
 ROOT = Path(__file__).parent
 LOGO = ROOT / "assets" / "cocoa-field-station-logo.svg"
-HERO = ROOT / "assets" / "cacao-grove-hero.svg"
+HERO = ROOT / "assets" / "cocoa-tree-golden-hero.jpg"
 
 st.set_page_config(
     page_title="Cocoa Field Station",
@@ -60,7 +60,7 @@ def show_home():
             st.session_state.selected_plot = preview_plot
             st.rerun()
     with hero_right:
-        st.image(str(HERO), width="stretch", caption="An illustrated view of a cocoa-growing landscape")
+        st.image(str(HERO), width="stretch", caption="Cocoa pods in golden plantation light")
     st.space("medium")
     st.subheader("A field routine built around your judgement")
     steps = st.columns(3)

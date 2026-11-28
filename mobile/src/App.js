@@ -1,13 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Platform, Pressable, SafeAreaView, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import * as Google from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
 import QRCode from 'react-native-qrcode-svg';
-import { SvgXml } from 'react-native-svg';
 import FieldWorkspace from './FieldWorkspace';
 import { clearToken, request, saveToken } from './api';
-import groveHero from './groveArtwork';
 
 WebBrowser.maybeCompleteAuthSession();
 const C = { ink: '#24372E', green: '#355640', leaf: '#78916C', cream: '#F7F3EA', paper: '#FFFEFA', border: '#E2DACA', muted: '#778179', pale: '#EBEFE5', error: '#A1463B', gold: '#BD8D48' };
@@ -120,7 +118,7 @@ export default function App() {
         <Pressable accessibilityRole="button" onPress={() => openAuth('login')} style={s.landingButton}><Text style={s.buttonText}>Explore the field station</Text><Feather name="arrow-right" size={17} color={C.paper} /></Pressable>
         <Pressable onPress={() => openAuth('register')}><Text style={s.landingSecondary}>New here? Create an account <Text style={s.landingArrow}>→</Text></Text></Pressable>
       </View>
-      <View style={s.landingImageFrame}><SvgXml xml={groveHero} width="100%" height="100%" /><View style={s.imageLabel}><Feather name="map-pin" size={12} color={C.green} /><Text style={s.imageLabelText}>An illustrated cocoa-growing landscape</Text></View></View>
+      <View style={s.landingImageFrame}><Image source={require('../assets/cocoa-tree-golden-hero.jpg')} style={s.landingImage} resizeMode="cover" accessibilityLabel="Cocoa tree with ripe pods in warm plantation light" /><View style={s.imageLabel}><Feather name="map-pin" size={12} color={C.green} /><Text style={s.imageLabelText}>Cocoa pods in golden plantation light</Text></View></View>
       <View style={s.plotPreview}>
         <View style={s.previewTop}><View><Text style={s.kicker}>FIELD JOURNAL / PLOT PREVIEW</Text><Text style={s.previewTitle}>A clearer view of your plots</Text></View><View style={s.previewIcon}><Feather name="bar-chart-2" size={19} color={C.green} /></View></View>
         <Text style={s.previewPrompt}>Start with a plot</Text>
