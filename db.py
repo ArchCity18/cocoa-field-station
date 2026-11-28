@@ -99,6 +99,13 @@ def init_db():
         CREATE TABLE IF NOT EXISTS blocked_auth_identities (
           google_sub TEXT PRIMARY KEY, email TEXT NOT NULL,
           blocked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS login_audit_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          app_name TEXT NOT NULL CHECK(app_name IN ('streamlit','expo')),
+          account_id TEXT NOT NULL, email TEXT NOT NULL,
+          logged_in_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX IF NOT EXISTS idx_login_audit_app_account_time
+          ON login_audit_events(app_name,account_id,logged_in_at);
         """)
 
         # Bring forward data from the prototype's original SQLite table names.
@@ -174,9 +181,34 @@ def auth_account(google_sub):
 
 def auth_accounts():
     with connect() as db:
-        rows = _execute(db, """SELECT google_sub,email,name,role,created_at,
-            CASE WHEN totp_secret_enc IS NULL THEN 'Not enrolled' ELSE 'Enrolled' END AS authenticator
-            FROM auth_accounts ORDER BY created_at DESC""").fetchall()
+        rows = _execute(db, """SELECT a.google_sub,a.email,a.name,a.role,a.created_at,
+            CASE WHEN a.totp_secret_enc IS NULL THEN 'Not enrolled' ELSE 'Enrolled' END AS authenticator,
+            COALESCE(l.login_count,0) AS login_count,l.last_login_at
+            FROM auth_accounts a
+            LEFT JOIN (
+              SELECT account_id,COUNT(*) AS login_count,MAX(logged_in_at) AS last_login_at
+              FROM login_audit_events WHERE app_name='streamlit' GROUP BY account_id
+            ) l ON l.account_id=a.google_sub
+            ORDER BY a.created_at DESC""").fetchall()
+    return [dict(row) for row in rows]
+
+
+def record_successful_login(app_name, account_id, email):
+    """Record a completed sign-in, after the account's second factor succeeds."""
+    if app_name not in {"streamlit", "expo"}:
+        raise ValueError("Unknown login source.")
+    with connect() as db:
+        _execute(db, "INSERT INTO login_audit_events(app_name,account_id,email) VALUES(?,?,?)",
+                 (app_name, str(account_id), email.strip().lower()))
+
+
+def recent_successful_logins(app_name="streamlit", limit=100):
+    if app_name not in {"streamlit", "expo"}:
+        raise ValueError("Unknown login source.")
+    with connect() as db:
+        rows = _execute(db, """SELECT account_id,email,logged_in_at FROM login_audit_events
+            WHERE app_name=? ORDER BY logged_in_at DESC,id DESC LIMIT ?""",
+            (app_name, max(1, min(int(limit), 500)))).fetchall()
     return [dict(row) for row in rows]
 
 

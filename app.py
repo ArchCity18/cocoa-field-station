@@ -1,5 +1,7 @@
 """Interactive field-station interface for the simulated cocoa decision demo."""
 import json
+import hashlib
+import hmac
 from pathlib import Path
 import time
 from datetime import date
@@ -257,28 +259,33 @@ def require_authenticator():
 
         with st.container(border=True):
             if enrolled:
-                st.badge("SECOND STEP", icon=":material/verified_user:", color="green")
+                st.badge("STEP 2 OF 2 · VERIFY", icon=":material/verified_user:", color="green")
                 st.title("Check your authenticator")
-                st.write("Enter the current six-digit code from Google Authenticator.")
+                st.write("Google sign-in is complete. Now confirm it’s you with the code from your authenticator app.")
+                st.info(
+                    "Open Google Authenticator and choose the **Cocoa Field Station** entry for this account. "
+                    "Enter its current six-digit code; it refreshes every 30 seconds."
+                )
             else:
-                st.badge("SET UP TWO-STEP VERIFICATION", icon=":material/verified_user:", color="green")
+                st.badge("STEP 2 OF 2 · SET UP", icon=":material/verified_user:", color="green")
                 st.title("Connect Google Authenticator")
-                st.write("Scan this QR code, then enter the code it creates to finish setup.")
+                st.write("Add this account to Google Authenticator. Scan the QR code, then enter the code shown in the app to finish setup.")
                 qr_col, key_col = st.columns([1, 1], vertical_alignment="center")
                 with qr_col:
                     st.image(totp.qr_image(totp.provisioning_uri(secret, email)), caption="Scan with Google Authenticator")
                 with key_col:
                     st.markdown("**Manual setup key**")
                     st.code(secret, language=None)
-                    st.caption("Keep this key private. It can generate sign-in codes for your account.")
+                    st.warning("Keep this key private. Anyone who has it can generate sign-in codes for your account.")
 
             with st.form("authenticator-code-form"):
-                code = st.text_input("Six-digit code", max_chars=6, placeholder="000000", autocomplete="one-time-code")
+                code = st.text_input("Authenticator code", max_chars=6, placeholder="Enter 6 digits", autocomplete="one-time-code")
                 submitted = st.form_submit_button("Verify and continue", type="primary", icon=":material/lock_open:", width="stretch")
             if submitted:
                 if totp.verify_code(secret, code):
                     if not enrolled:
                         db.set_totp_secret(sub, totp.encrypt_secret(secret, cookie_secret))
+                    db.record_successful_login("streamlit", sub, email)
                     st.session_state.mfa_verified_sub = sub
                     st.session_state.mfa_verified_at = time.time()
                     st.session_state.pop("mfa_pending_secret", None)
@@ -287,7 +294,14 @@ def require_authenticator():
                     st.rerun()
                 st.session_state.mfa_attempts += 1
                 st.error(f"That code is incorrect. Attempts remaining: {5 - st.session_state.mfa_attempts}.")
-            st.caption(f"Signed in with Google as {email}. The code challenge expires after ten minutes.")
+            st.caption(f"Google account: {email} · This verification expires after 10 minutes.")
+            if enrolled:
+                with st.expander("Can’t access your authenticator?"):
+                    st.write(
+                        "Restarting the app will not create a new QR code because this account already has an authenticator linked. "
+                        "If you changed or lost your phone, contact a field-station administrator to reset this account’s authenticator enrollment. "
+                        "After the reset is confirmed, sign out and sign in again to scan a new QR code."
+                    )
             if st.button("Sign out", key="mfa_signout", icon=":material/logout:"):
                 clear_mfa_state()
                 st.logout()
@@ -330,6 +344,8 @@ def show_account_directory():
     st.write("Managers can add inputers. Admins can remove inputers. Administrators can do both.")
     can_add = role in {"manager", "administrator"}
     can_delete = role in {"admin", "administrator"}
+    can_view_account_activity = role in {"admin", "administrator"}
+    cookie_secret = str(st.secrets.get("auth", {}).get("cookie_secret", ""))
     if can_add:
         st.subheader("Add an inputer")
         with st.form("add_inputer_form", clear_on_submit=True):
@@ -342,15 +358,59 @@ def show_account_directory():
             else:
                 ok, message = db.create_inputer_invite(invite_email, invite_name, st.user.get("email", ""))
                 (st.success if ok else st.error)(message)
-    records = db.auth_accounts()
+    records = db.auth_accounts() if can_view_account_activity else []
     invites = db.inputer_invites()
-    visible_records = [{key: value for key, value in row.items() if key != "google_sub"} for row in records]
-    st.subheader("Registered accounts")
-    if visible_records:
-        frame = pd.DataFrame(visible_records).rename(columns={"email": "Email", "name": "Name", "role": "Role", "created_at": "Created", "authenticator": "Authenticator"})
-        st.dataframe(frame, hide_index=True, width="stretch")
+    def account_label(identity):
+        digest = hmac.new(cookie_secret.encode(), identity.encode(), hashlib.sha256).hexdigest()[:12]
+        return f"CFS-{digest.upper()}"
+
+    visible_records = [{
+        "Account ID": account_label(row["google_sub"]),
+        "Email": row["email"],
+        "Name": row["name"],
+        "Role": row["role"],
+        "Created": row["created_at"],
+        "Authenticator": row["authenticator"],
+        "Successful logins": row["login_count"],
+        "Last login (UTC)": row["last_login_at"] or "Never",
+    } for row in records]
+    if can_view_account_activity:
+        st.subheader("Registered accounts")
+        if visible_records:
+            st.dataframe(
+                pd.DataFrame(visible_records),
+                hide_index=True,
+                width="stretch",
+                alt="Administrator account directory with role and successful sign-in summary",
+            )
+        else:
+            st.info("No accounts have completed sign-in yet.")
+        st.caption("Login counts include completed sign-ins after authenticator verification. Times are UTC. Account IDs are app-generated display identifiers; this system has no subscription or billing IDs.")
+        with st.expander("Recent successful sign-ins"):
+            events = db.recent_successful_logins("streamlit", 100)
+            if events:
+                event_rows = [{
+                    "Account ID": account_label(row["account_id"]),
+                    "Email": row["email"],
+                    "Signed in (UTC)": row["logged_in_at"],
+                } for row in events]
+                st.dataframe(
+                    pd.DataFrame(event_rows),
+                    hide_index=True,
+                    width="stretch",
+                    alt="Recent successful authenticator-verified sign-ins",
+                )
+            else:
+                st.caption("No completed sign-ins have been recorded yet.")
+        with st.container(border=True):
+            st.subheader("Password storage and key handling", icon=":material/encrypted:")
+            st.markdown("**Hashing algorithm — Argon2id.** The PHP API verifies passwords using PHP's password hashing functions.")
+            st.markdown("**Salt — unique per password.** PHP generates it automatically and includes it in the encoded password hash.")
+            st.markdown("**Pepper — server-side secret.** It is held in private server configuration and combined with the password before hashing.")
+            st.markdown("**Google sign-in.** Streamlit uses Google OIDC and stores no Google password. Expo Google-linked accounts have no user-chosen local password.")
+            st.caption("For security, the dashboard never reveals password hashes, salt or pepper values, Google identity tokens, or authenticator secrets.")
     else:
-        st.info("No accounts have completed sign-in yet.")
+        st.info("Registered account details and sign-in history are restricted to Admin and Administrator roles.")
     if invites:
         st.subheader("Pending inputer invitations")
         frame = pd.DataFrame(invites).rename(columns={"email": "Email", "name": "Name", "invited_by": "Added by", "created_at": "Created"})
@@ -372,12 +432,6 @@ def show_account_directory():
                         st.success(f"Removed inputer access for {target[1]}.")
                         st.rerun()
                     st.error("The selected inputer was not found or no longer has inputer access.")
-    records = pd.DataFrame(db.auth_accounts())
-    if records.empty:
-        st.info("No accounts have completed sign-in yet.")
-    else:
-        records = records.rename(columns={"email": "Email", "name": "Name", "role": "Role", "created_at": "Created", "authenticator": "Authenticator"})
-        st.dataframe(records, hide_index=True, width="stretch")
 
 
 def show_plot_picker():
@@ -395,6 +449,8 @@ def show_plot_picker():
 
 
 def show_plot_monitor(plot_id):
+    role = st.session_state.get("auth_role", "viewer")
+    can_review = role not in {"viewer", "auditor"}
     observations = db.weather_for_plot(plot_id)
     frame = pd.DataFrame(observations)
     st.caption(f"FIELD NOTES  /  {plot_id.upper()}")
@@ -459,7 +515,7 @@ def show_plot_monitor(plot_id):
                     citations = result["cited_case_ids"]
                     st.caption("Past override cases: " + ", ".join(f"#{case_id}" for case_id in citations) if citations else "No similar override cases cited.")
 
-                if result["pending"]:
+                if result["pending"] and can_review:
                     st.markdown("**Record your decision**")
                     actions = [choice for choice in ("spray", "wait", "inspect") if choice != result["action"]]
                     with st.form(f"human-review-{result['id']}"):
@@ -477,12 +533,14 @@ def show_plot_monitor(plot_id):
                             db.record_human_decision(result["id"], choice, reason.strip())
                             st.toast("Override saved with your reason.", icon=":material/history:")
                             st.rerun()
+                elif result["pending"]:
+                    st.info("Your role is view-only. You can review the suggestion but cannot record a decision.")
                 else:
                     decision_text = f"Recorded decision: **{result.get('human_decision') or result['action']}**"
                     if result.get("human_reason"):
                         decision_text += f" · {result['human_reason']}"
                     st.success(decision_text)
-                if st.button("Refresh recommendation", icon=":material/refresh:", width="stretch"):
+                if can_review and st.button("Refresh recommendation", icon=":material/refresh:", width="stretch"):
                     with st.spinner("Reviewing recent conditions…"):
                         st.session_state.current_recommendation = create_and_log_recommendation(plot_id)
                     st.rerun()
@@ -493,10 +551,12 @@ def show_plot_monitor(plot_id):
                 st.write("Generate a fresh reading from the latest observations. Review the evidence before recording any decision.")
                 st.caption("The assistant offers a suggestion; it never acts on the plot.")
                 st.caption("Live-model requests contain weather measurements and decision labels only. Field notes and account emails are excluded.")
-                if st.button("Review this plot", type="primary", icon=":material/psychology:", width="stretch"):
+                if can_review and st.button("Review this plot", type="primary", icon=":material/psychology:", width="stretch"):
                     with st.spinner("Reviewing recent conditions…"):
                         st.session_state.current_recommendation = create_and_log_recommendation(plot_id)
                     st.rerun()
+                elif not can_review:
+                    st.caption("Your role is view-only. You can read plot conditions and the decision journal.")
     if st.session_state.get("auth_role") in {"inputer", "manager", "administrator"}:
         st.space("small")
         with st.container(border=True):

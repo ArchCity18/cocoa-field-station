@@ -38,6 +38,18 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     INDEX idx_token_user (user_id)
 );
 
+-- Successful sign-ins are recorded only after TOTP verification.
+-- account_id is an application account ID, not a password or subscription secret.
+CREATE TABLE IF NOT EXISTS login_audit_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    app_name ENUM('streamlit','expo') NOT NULL,
+    account_id VARCHAR(255) NOT NULL,
+    email VARCHAR(254) NOT NULL,
+    logged_in_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_login_audit_app_account_time (app_name, account_id, logged_in_at),
+    INDEX idx_login_audit_time (logged_in_at)
+);
+
 CREATE TABLE IF NOT EXISTS field_plots (
     plot_id VARCHAR(40) NOT NULL PRIMARY KEY,
     description VARCHAR(200) NOT NULL

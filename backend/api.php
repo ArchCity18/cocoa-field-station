@@ -34,6 +34,7 @@ try {
         [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false]
     );
     $isPostgres = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql';
+    $pdo->exec($isPostgres ? "SET TIME ZONE 'UTC'" : "SET time_zone = '+00:00'");
 } catch (Throwable $e) { fail(500, 'Database unavailable. Check the private database configuration and required PDO driver.'); }
 
 $path = isset($_GET['route']) ? '/' . trim((string)$_GET['route'], '/') : (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/');
@@ -134,6 +135,8 @@ if ($method === 'POST' && $path === '/verify-totp') {
         $pdo->prepare('UPDATE users SET totp_secret_enc=?,totp_enabled=1 WHERE id=?')->execute([$challenge['pending_totp_secret_enc'], $challenge['uid']]);
     }
     $pdo->prepare('UPDATE login_challenges SET consumed_at=CURRENT_TIMESTAMP WHERE id=?')->execute([$challengeId]);
+    $pdo->prepare("INSERT INTO login_audit_events(app_name,account_id,email) VALUES('expo',?,?)")
+        ->execute([(string)$challenge['uid'], strtolower($challenge['email'])]);
     $token = bin2hex(random_bytes(32));
     $tokenHash = hash('sha256', $token);
     $pdo->prepare('INSERT INTO api_tokens (user_id,token_hash,expires_at) VALUES (?,?,?)')
@@ -155,11 +158,34 @@ if ($method === 'POST' && $path === '/logout') {
 if ($method === 'GET' && $path === '/admin/users') {
     $user = require_user($pdo);
     require_role($user, ['manager','admin','administrator']);
-    $users = $pdo->query('SELECT id,name,email,role,is_active,created_at FROM users ORDER BY created_at DESC')->fetchAll(PDO::FETCH_ASSOC);
+    $canViewAccounts = in_array($user['role'], ['admin','administrator'], true);
+    if ($canViewAccounts) {
+        $idCast = $isPostgres ? 'CAST(u.id AS TEXT)' : 'CAST(u.id AS CHAR)';
+        $users = $pdo->query("SELECT u.id,name,email,role,is_active,created_at,
+            COALESCE(l.login_count,0) AS login_count,l.last_login_at
+            FROM users u LEFT JOIN (
+                SELECT account_id,COUNT(*) AS login_count,MAX(logged_in_at) AS last_login_at
+                FROM login_audit_events WHERE app_name='expo' GROUP BY account_id
+            ) l ON l.account_id={$idCast}
+            ORDER BY u.created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
+    } else {
+        // Managers can manage invitations, but cannot enumerate registered users.
+        $users = [];
+    }
     foreach ($users as &$account) { $account['is_active'] = (bool)$account['is_active']; }
     unset($account);
     $invites = $pdo->query('SELECT email,name,invited_by,created_at FROM inputer_invites ORDER BY created_at DESC')->fetchAll(PDO::FETCH_ASSOC);
     echo json_encode(['ok' => true, 'users' => $users, 'invites' => $invites]); exit;
+}
+
+if ($method === 'GET' && $path === '/admin/login-audit') {
+    $user = require_user($pdo);
+    require_role($user, ['admin','administrator']);
+    $stmt = $pdo->prepare("SELECT account_id,email,logged_in_at FROM login_audit_events
+        WHERE app_name='expo' ORDER BY logged_in_at DESC,id DESC LIMIT ?");
+    $stmt->bindValue(1, 100, PDO::PARAM_INT);
+    $stmt->execute();
+    echo json_encode(['ok' => true, 'events' => $stmt->fetchAll(PDO::FETCH_ASSOC)]); exit;
 }
 
 if ($method === 'POST' && $path === '/admin/inputers') {
@@ -302,12 +328,9 @@ function seed_field_workspace(PDO $pdo): void {
         ? 'INSERT INTO field_weather(plot_id,observation_date,rainfall_mm,humidity_pct,temp_c,days_since_last_spray,inspection_note) VALUES(?,?,?,?,?,?,?) ON CONFLICT(plot_id,observation_date) DO NOTHING'
         : 'INSERT IGNORE INTO field_weather(plot_id,observation_date,rainfall_mm,humidity_pct,temp_c,days_since_last_spray,inspection_note) VALUES(?,?,?,?,?,?,?)');
     foreach ($plots as $plot => $_description) {
-        // Seed each demo plot independently. This repairs a partially seeded
-        // database while leaving existing observations untouched on conflicts.
-        $countStmt = $pdo->prepare('SELECT COUNT(*) FROM field_weather WHERE plot_id=?');
-        $countStmt->execute([$plot]);
-        $expected = $plot === 'Plot B' ? 26 : 30;
-        if ((int)$countStmt->fetchColumn() >= $expected) continue;
+        // Attempt the current 30-day simulated window on each workspace load.
+        // Conflicts preserve existing field records, while advancing dates keep
+        // the demo from becoming stale after its first month.
         for ($ago = 29; $ago >= 0; $ago--) {
             if ($plot === 'Plot B' && in_array($ago, [1,3,5,6], true)) continue;
             $step = 29 - $ago; $n1 = (sin(($step + 1) * 12.9898 + ord($plot[5])) + 1) / 2; $n2 = (sin(($step + 1) * 78.233 + ord($plot[5]) * 0.7) + 1) / 2;
