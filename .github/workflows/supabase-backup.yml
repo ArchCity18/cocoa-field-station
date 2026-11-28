@@ -29,13 +29,30 @@ jobs:
           test -n "$SUPABASE_DB_URL" || { echo "Missing SUPABASE_DB_URL repository secret"; exit 1; }
           test -n "$BACKUP_ENCRYPTION_KEY" || { echo "Missing BACKUP_ENCRYPTION_KEY repository secret"; exit 1; }
 
+      - name: Normalize and validate the database URI
+        shell: bash
+        run: |
+          set -euo pipefail
+          database_url="$(printf '%s' "$SUPABASE_DB_URL" | tr -d '\r\n' | sed -E \
+            -e 's/^[[:space:]]*COCOA_DATABASE_URL[[:space:]]*=[[:space:]]*//' \
+            -e 's/^[[:space:]]*//' \
+            -e 's/[[:space:]]*$//' \
+            -e 's/^"//' \
+            -e 's/"$//')"
+          case "$database_url" in
+            postgresql://*|postgres://*) ;;
+            *) echo "SUPABASE_DB_URL must contain a PostgreSQL URI, optionally as the COCOA_DATABASE_URL TOML assignment."; exit 1 ;;
+          esac
+          echo "::add-mask::$database_url"
+          printf 'DATABASE_URL=%s\n' "$database_url" >> "$GITHUB_ENV"
+
       - name: Prepare a compatible PostgreSQL client
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y postgresql-client
-          server_major="$(psql --no-psqlrc "$SUPABASE_DB_URL" --tuples-only --no-align --command "SELECT current_setting('server_version_num')::integer / 10000")"
+          server_major="$(psql --no-psqlrc "$DATABASE_URL" --tuples-only --no-align --command "SELECT current_setting('server_version_num')::integer / 10000")"
           client_major="$(pg_dump --version | awk '{print $NF}' | cut -d. -f1)"
           echo "Supabase PostgreSQL major version: $server_major"
           echo "Initial pg_dump major version: $client_major"
@@ -57,7 +74,7 @@ jobs:
           set -euo pipefail
           umask 077
           mkdir -p backup-work
-          pg_dump --dbname="$SUPABASE_DB_URL" --schema=public --format=custom \
+          pg_dump --dbname="$DATABASE_URL" --schema=public --format=custom \
             --no-owner --no-acl --file=backup-work/cocoa-field-station.dump
           test -s backup-work/cocoa-field-station.dump
           pg_restore --list backup-work/cocoa-field-station.dump >/dev/null
