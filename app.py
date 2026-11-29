@@ -18,9 +18,6 @@ from data.seed import PLOTS, generate_seed_data
 ROOT = Path(__file__).parent
 LOGO = ROOT / "assets" / "cocoa-field-station-logo.svg"
 HERO = ROOT / "assets" / "cocoa-tree-golden-hero.jpg"
-APP_LIVE_URL = "https://cocoa-field-station-qp8pkpnqto8h2bgaerxhrj.streamlit.app/"
-APP_HOME_SCREENSHOT = ROOT / "assets" / "web-app-report" / "cocoa-field-station-homepage.png"
-APP_AUTH_SCREENSHOT = ROOT / "assets" / "web-app-report" / "cocoa-field-station-authenticator.png"
 
 st.set_page_config(
     page_title="Cocoa Field Station",
@@ -35,7 +32,6 @@ st.session_state.setdefault("started", False)
 st.session_state.setdefault("current_recommendation", None)
 st.session_state.setdefault("selected_plot", "Plot A")
 st.session_state.setdefault("workspace_view", "Plot monitor")
-st.session_state.setdefault("public_report", False)
 
 ACTION_ICONS = {
     "spray": ":material/water_drop:",
@@ -319,7 +315,7 @@ def show_sidebar():
         st.caption("COCOA FIELD STATION")
         st.markdown("### Your workspace")
         role = st.session_state.get("auth_role", "user")
-        views = ["Plot monitor", "Decision journal", "Web app report"] + (["Account directory"] if role in {"manager", "admin", "administrator"} else [])
+        views = ["Plot monitor", "Decision journal"] + (["Account directory"] if role in {"manager", "admin", "administrator"} else [])
         if st.session_state.get("workspace_view") not in views:
             st.session_state.workspace_view = views[0]
         st.radio(
@@ -336,75 +332,6 @@ def show_sidebar():
             clear_mfa_state()
             st.logout()
         st.caption("SIMULATED DATA · NOT FARM ADVICE")
-
-
-def show_web_app_report(public=False):
-    """Present the web-app assignment report, screenshots, and public deployment link."""
-    st.caption("COCOA FIELD STATION  /  WEB APPLICATION REPORT")
-    st.title("Cocoa Field Station", icon=":material/eco:")
-    st.subheader("A web field desk for cocoa growers")
-    st.write(
-        "Cocoa Field Station is a Streamlit web application for reviewing cocoa-plot conditions, "
-        "recording field observations, and keeping a decision journal. This report describes the "
-        "web application and its main implementation choices."
-    )
-    st.link_button("Open the live web app", APP_LIVE_URL, icon=":material/open_in_new:")
-
-    st.header("Purpose and intended users")
-    st.write(
-        "The application brings recent plot readings and field decisions into one workspace. "
-        "It is intended for cocoa growers and field teams who need to review conditions over time, "
-        "add observations, and keep a record of actions. The interface presents evidence to support "
-        "a user's judgement; it does not make decisions on the user's behalf."
-    )
-
-    st.header("Main features")
-    feature_cols = st.columns(2)
-    with feature_cols[0].container(border=True):
-        st.markdown("**Plot monitor**")
-        st.write("Select a plot and review recent rainfall, humidity, temperature, and field notes.")
-    with feature_cols[1].container(border=True):
-        st.markdown("**Field observations**")
-        st.write("Authorized inputers can add dated readings to the field record.")
-    with feature_cols[0].container(border=True):
-        st.markdown("**Decision journal**")
-        st.write("Review recommendations, supporting evidence, and the human decision recorded for each case.")
-    with feature_cols[1].container(border=True):
-        st.markdown("**Role-based account tools**")
-        st.write("Managers can add inputers; admins can remove them; administrators can perform both tasks.")
-
-    st.header("Screenshots")
-    st.image(
-        str(APP_HOME_SCREENSHOT),
-        width="stretch",
-        caption="Figure 1. Cocoa Field Station welcome page with the cocoa-growing illustration and plot preview (captured 28 November 2026).",
-        alt="Screenshot of the Cocoa Field Station homepage with plot selection, field condition preview, and cocoa tree artwork",
-    )
-    st.image(
-        str(APP_AUTH_SCREENSHOT),
-        width="stretch",
-        caption="Figure 2. Authenticator verification screen captured 28 November 2026. The account email has been hidden.",
-        alt="Screenshot of the web app's six-digit authenticator verification form, with account email redacted",
-    )
-
-    st.header("Implementation overview")
-    with st.container(border=True):
-        st.markdown("**Web interface:** Streamlit and Python")
-        st.markdown("**Data layer:** `db.py` selects Supabase PostgreSQL when `COCOA_DATABASE_URL` is configured, and SQLite for local development.")
-        st.markdown("**Identity and access:** Google OpenID Connect identifies web users; a Google Authenticator TOTP check is required before access to the workspace. Role checks limit management actions.")
-        st.markdown("**Database safety:** Database operations use bound parameters for user-supplied values instead of building SQL from those values.")
-        st.markdown("**Recommendations:** The app can use an OpenAI-compatible language model and has a rule-based fallback when the model is unavailable or returns invalid output.")
-
-    st.header("Limitations")
-    st.warning(
-        "Weather and plot readings shown in the demonstration are simulated. The agronomic thresholds "
-        "and recommendations have not been validated for real farm use. Availability of live model "
-        "recommendations depends on the configured provider."
-    )
-    st.caption("Report scope: Streamlit web app only. It does not cover the Expo mobile client or PHP API.")
-    if public and st.button("Back to the welcome page", icon=":material/arrow_back:"):
-        st.session_state.public_report = False
-        st.rerun()
 
 
 def show_account_directory():
@@ -720,13 +647,7 @@ def show_journal():
 
 
 if not st.session_state.started:
-    if st.session_state.public_report:
-        show_web_app_report(public=True)
-    else:
-        show_home()
-        if st.button("Read the web app report", icon=":material/article:"):
-            st.session_state.public_report = True
-            st.rerun()
+    show_home()
     st.stop()
 
 if not st.user.get("is_logged_in", False):
@@ -744,7 +665,5 @@ if st.session_state.workspace_view == "Plot monitor":
     show_plot_monitor(st.session_state.selected_plot)
 elif st.session_state.workspace_view == "Decision journal":
     show_journal()
-elif st.session_state.workspace_view == "Account directory":
-    show_account_directory()
 else:
-    show_web_app_report()
+    show_account_directory()
