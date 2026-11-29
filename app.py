@@ -18,8 +18,9 @@ from data.seed import PLOTS, generate_seed_data
 ROOT = Path(__file__).parent
 LOGO = ROOT / "assets" / "cocoa-field-station-logo.svg"
 HERO = ROOT / "assets" / "cocoa-tree-golden-hero.jpg"
-BACKUP_SECRETS_SCREENSHOT = ROOT / "docs" / "backup-report-assets" / "github-actions-backup-secrets.png"
-BACKUP_SECRETS_DETAIL = ROOT / "docs" / "backup-report-assets" / "github-actions-backup-secret-names.png"
+APP_LIVE_URL = "https://cocoa-field-station-qp8pkpnqto8h2bgaerxhrj.streamlit.app/"
+APP_HOME_SCREENSHOT = ROOT / "assets" / "web-app-report" / "cocoa-field-station-homepage.png"
+APP_AUTH_SCREENSHOT = ROOT / "assets" / "web-app-report" / "cocoa-field-station-authenticator.png"
 
 st.set_page_config(
     page_title="Cocoa Field Station",
@@ -34,6 +35,7 @@ st.session_state.setdefault("started", False)
 st.session_state.setdefault("current_recommendation", None)
 st.session_state.setdefault("selected_plot", "Plot A")
 st.session_state.setdefault("workspace_view", "Plot monitor")
+st.session_state.setdefault("public_report", False)
 
 ACTION_ICONS = {
     "spray": ":material/water_drop:",
@@ -317,7 +319,7 @@ def show_sidebar():
         st.caption("COCOA FIELD STATION")
         st.markdown("### Your workspace")
         role = st.session_state.get("auth_role", "user")
-        views = ["Plot monitor", "Decision journal", "Backup report"] + (["Account directory"] if role in {"manager", "admin", "administrator"} else [])
+        views = ["Plot monitor", "Decision journal", "Web app report"] + (["Account directory"] if role in {"manager", "admin", "administrator"} else [])
         if st.session_state.get("workspace_view") not in views:
             st.session_state.workspace_view = views[0]
         st.radio(
@@ -336,101 +338,73 @@ def show_sidebar():
         st.caption("SIMULATED DATA · NOT FARM ADVICE")
 
 
-def show_backup_report():
-    """Explain the scheduled database backup and provide evidence and recovery steps."""
-    st.caption("SYSTEM OPERATIONS  /  DATA PROTECTION")
-    st.title("Automated database backups", icon=":material/backup:")
+def show_web_app_report(public=False):
+    """Present the web-app assignment report, screenshots, and public deployment link."""
+    st.caption("COCOA FIELD STATION  /  WEB APPLICATION REPORT")
+    st.title("Cocoa Field Station", icon=":material/eco:")
+    st.subheader("A web field desk for cocoa growers")
     st.write(
-        "Cocoa Field Station exports its Supabase application data each day. "
-        "The backup is encrypted before it is stored in GitHub Actions."
+        "Cocoa Field Station is a Streamlit web application for reviewing cocoa-plot conditions, "
+        "recording field observations, and keeping a decision journal. This report describes the "
+        "web application and its main implementation choices."
+    )
+    st.link_button("Open the live web app", APP_LIVE_URL, icon=":material/open_in_new:")
+
+    st.header("Purpose and intended users")
+    st.write(
+        "The application brings recent plot readings and field decisions into one workspace. "
+        "It is intended for cocoa growers and field teams who need to review conditions over time, "
+        "add observations, and keep a record of actions. The interface presents evidence to support "
+        "a user's judgement; it does not make decisions on the user's behalf."
     )
 
-    summary = st.columns(3)
-    summary[0].metric("Schedule", "09:00 UTC")
-    summary[1].metric("Artifact retention", "30 days")
-    summary[2].metric("Latest verified run", "Successful")
+    st.header("Main features")
+    feature_cols = st.columns(2)
+    with feature_cols[0].container(border=True):
+        st.markdown("**Plot monitor**")
+        st.write("Select a plot and review recent rainfall, humidity, temperature, and field notes.")
+    with feature_cols[1].container(border=True):
+        st.markdown("**Field observations**")
+        st.write("Authorized inputers can add dated readings to the field record.")
+    with feature_cols[0].container(border=True):
+        st.markdown("**Decision journal**")
+        st.write("Review recommendations, supporting evidence, and the human decision recorded for each case.")
+    with feature_cols[1].container(border=True):
+        st.markdown("**Role-based account tools**")
+        st.write("Managers can add inputers; admins can remove them; administrators can perform both tasks.")
 
+    st.header("Screenshots")
+    st.image(
+        str(APP_HOME_SCREENSHOT),
+        width="stretch",
+        caption="Figure 1. Cocoa Field Station welcome page with the cocoa-growing illustration and plot preview.",
+        alt="Screenshot of the Cocoa Field Station homepage with plot selection, field condition preview, and cocoa tree artwork",
+    )
+    st.image(
+        str(APP_AUTH_SCREENSHOT),
+        width="stretch",
+        caption="Figure 2. Authenticator verification screen. The account email has been hidden in this screenshot.",
+        alt="Screenshot of the web app's six-digit authenticator verification form, with account email redacted",
+    )
+
+    st.header("Implementation overview")
     with st.container(border=True):
-        st.subheader("What the backup covers", icon=":material/database:")
-        st.write(
-            "The workflow exports the Supabase `public` schema, including the application's "
-            "tables and records. It does not include Supabase Storage objects, GitHub secrets, "
-            "application source files, or any separate XAMPP, MySQL, or SQLite database."
-        )
-        st.caption(
-            "The successful verification run was manually triggered on 28 November 2026 at 04:06 UTC. "
-            "The daily schedule was changed afterward; check Actions for the first scheduled run at 09:00 UTC."
-        )
+        st.markdown("**Web interface:** Streamlit and Python")
+        st.markdown("**Data layer:** `db.py` selects Supabase PostgreSQL when `COCOA_DATABASE_URL` is configured, and SQLite for local development.")
+        st.markdown("**Identity and access:** Google OpenID Connect identifies web users; a Google Authenticator TOTP check is required before access to the workspace. Role checks limit management actions.")
+        st.markdown("**Database safety:** Database operations use bound parameters for user-supplied values instead of building SQL from those values.")
+        st.markdown("**Recommendations:** The app can use an OpenAI-compatible language model and has a rule-based fallback when the model is unavailable or returns invalid output.")
 
-    st.subheader("Backup safeguards", icon=":material/verified_user:")
-    safeguards = st.columns(2)
-    with safeguards[0].container(border=True):
-        st.markdown("**Credentials stay in GitHub secrets**")
-        st.caption("`SUPABASE_DB_URL` and `BACKUP_ENCRYPTION_KEY` are not stored in the repository source.")
-        st.markdown("**Encrypted database connection**")
-        st.caption("The PostgreSQL connection requires TLS.")
-    with safeguards[1].container(border=True):
-        st.markdown("**Encrypted backup file**")
-        st.caption("OpenSSL AES-256-CBC with PBKDF2 and SHA-256 protects the archive.")
-        st.markdown("**Archive checked before upload**")
-        st.caption("The workflow verifies the dump with `pg_restore --list`, including after decryption.")
-
-    st.subheader("GitHub configuration", icon=":material/key:")
-    if BACKUP_SECRETS_SCREENSHOT.exists():
-        st.image(
-            str(BACKUP_SECRETS_SCREENSHOT),
-            width="stretch",
-            caption="Repository Actions secrets. Only secret names are visible; values are never shown.",
-            alt="GitHub repository Actions secrets list showing the backup key and database URL secret names",
-        )
-        if BACKUP_SECRETS_DETAIL.exists():
-            with st.expander("View the backup secret names close-up"):
-                st.image(
-                    str(BACKUP_SECRETS_DETAIL),
-                    width="stretch",
-                    alt="Close-up of the repository backup secret names, with values hidden",
-                )
-    else:
-        st.info("The configuration screenshot is not included in this deployment.")
-
-    st.subheader("Find a backup artifact", icon=":material/folder_open:")
-    st.markdown(
-        "1. Open the [Cocoa Field Station repository](https://github.com/ArchCity18/cocoa-field-station).\n"
-        "2. Select **Actions**, then **Supabase database backup**.\n"
-        "3. Open a run marked **Success** and scroll to **Artifacts**.\n"
-        "4. Download `cocoa-field-station-supabase-backup-<run-id>` and extract the ZIP.\n"
-        "5. The `.dump.enc` file is encrypted and expires after 30 days."
+    st.header("Limitations")
+    st.warning(
+        "Weather and plot readings shown in the demonstration are simulated. The agronomic thresholds "
+        "and recommendations have not been validated for real farm use. Availability of live model "
+        "recommendations depends on the configured provider."
     )
-    st.link_button(
-        "Open the latest verified backup run",
-        "https://github.com/ArchCity18/cocoa-field-station/actions/runs/46105975620",
-        icon=":material/open_in_new:",
-    )
-
-    with st.expander("Restore a downloaded backup"):
-        st.warning(
-            "Restore to a separate test database first. A restore can create or replace database objects. "
-            "Do not use the production database as the first restore target."
-        )
-        st.write(
-            "Keep the encryption key in a password manager or another protected secret store. "
-            "GitHub will not reveal a saved secret again; if the key is lost, encrypted backups cannot be decrypted."
-        )
-        st.code(
-            "openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 "
-            "-in cocoa-field-station-<timestamp>.dump.enc "
-            "-out cocoa-field-station.dump -pass env:BACKUP_ENCRYPTION_KEY\n\n"
-            "pg_restore --list cocoa-field-station.dump\n\n"
-            "pg_restore --no-owner --no-acl "
-            "--dbname=\"$RESTORE_DATABASE_URL\" cocoa-field-station.dump",
-            language="bash",
-        )
-        st.caption("A restore test has not yet been recorded. Verify the restored tables and app views before relying on recovery.")
-
-    st.caption(
-        "Implementation: `.github/workflows/supabase-backup.yml` · "
-        "schedule update: commit `299750e` · recovery artifacts are retained for 30 days."
-    )
+    st.caption("Report scope: Streamlit web app only. It does not cover the Expo mobile client or PHP API.")
+    if public and st.button("Back to the welcome page", icon=":material/arrow_back:"):
+        st.session_state.public_report = False
+        st.rerun()
 
 
 def show_account_directory():
@@ -746,7 +720,13 @@ def show_journal():
 
 
 if not st.session_state.started:
-    show_home()
+    if st.session_state.public_report:
+        show_web_app_report(public=True)
+    else:
+        show_home()
+        if st.button("Read the web app report", icon=":material/article:"):
+            st.session_state.public_report = True
+            st.rerun()
     st.stop()
 
 if not st.user.get("is_logged_in", False):
@@ -767,4 +747,4 @@ elif st.session_state.workspace_view == "Decision journal":
 elif st.session_state.workspace_view == "Account directory":
     show_account_directory()
 else:
-    show_backup_report()
+    show_web_app_report()
