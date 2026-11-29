@@ -19,6 +19,7 @@ ROOT = Path(__file__).parent
 LOGO = ROOT / "assets" / "cocoa-field-station-logo.svg"
 HERO = ROOT / "assets" / "cocoa-tree-golden-hero.jpg"
 BACKUP_SECRETS_SCREENSHOT = ROOT / "docs" / "backup-report-assets" / "github-actions-backup-secrets.png"
+BACKUP_SECRETS_DETAIL = ROOT / "docs" / "backup-report-assets" / "github-actions-backup-secret-names.png"
 
 st.set_page_config(
     page_title="Cocoa Field Station",
@@ -382,6 +383,13 @@ def show_backup_report():
             caption="Repository Actions secrets. Only secret names are visible; values are never shown.",
             alt="GitHub repository Actions secrets list showing the backup key and database URL secret names",
         )
+        if BACKUP_SECRETS_DETAIL.exists():
+            with st.expander("View the backup secret names close-up"):
+                st.image(
+                    str(BACKUP_SECRETS_DETAIL),
+                    width="stretch",
+                    alt="Close-up of the repository backup secret names, with values hidden",
+                )
     else:
         st.info("The configuration screenshot is not included in this deployment.")
 
