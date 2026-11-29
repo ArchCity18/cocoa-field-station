@@ -377,13 +377,13 @@ def show_web_app_report(public=False):
     st.image(
         str(APP_HOME_SCREENSHOT),
         width="stretch",
-        caption="Figure 1. Cocoa Field Station welcome page with the cocoa-growing illustration and plot preview.",
+        caption="Figure 1. Cocoa Field Station welcome page with the cocoa-growing illustration and plot preview (captured 28 November 2026).",
         alt="Screenshot of the Cocoa Field Station homepage with plot selection, field condition preview, and cocoa tree artwork",
     )
     st.image(
         str(APP_AUTH_SCREENSHOT),
         width="stretch",
-        caption="Figure 2. Authenticator verification screen. The account email has been hidden in this screenshot.",
+        caption="Figure 2. Authenticator verification screen captured 28 November 2026. The account email has been hidden.",
         alt="Screenshot of the web app's six-digit authenticator verification form, with account email redacted",
     )
 
