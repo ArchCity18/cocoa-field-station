@@ -1,5 +1,9 @@
 # Cocoa Plot Decision Support
 
+**Stack:** Python / Streamlit, Expo (React Native) + PHP API, Supabase PostgreSQL, Google OIDC + TOTP two-factor authentication, Docker, pytest.
+
+**Try it:** run locally with the setup below (mock mode needs no AI service), then follow the two-minute demo at the end of this README.
+
 A demo prototype for human-reviewed cocoa black-pod decisions. Every observation is simulated. This is not farm advice, and the configured agronomy values are placeholders that require verification with a qualified cocoa extension source.
 
 The app opens on an interactive welcome screen with a **Get started** button, followed by Google sign-in or account creation through Google OpenID Connect. The app never collects or stores passwords. The field overview has a plot selector, weather measure and date-window controls, a human review form, and a filterable decision journal. A cocoa-inspired Streamlit theme is in `.streamlit/config.toml`.
@@ -32,7 +36,7 @@ The role rules are the same in both clients: an inputer can enter observations; 
 
 1. Push this repository to GitHub. Keep `.streamlit/secrets.toml` private; only commit the `.streamlit/secrets.toml.example` template.
 2. At [share.streamlit.io](https://share.streamlit.io), choose **Create app**, select `ArchCity18/cocoa-field-station`, branch `main`, and entrypoint `app.py`.
-3. Deploy once to reserve the app URL. Open the app's **Settings → Secrets** and paste a TOML configuration based on `.streamlit/secrets.toml.example`. Set `[auth].redirect_uri` to `https://YOUR-APP-NAME.streamlit.app/oauth2callback`. Reuse your OAuth client ID, but use a newly rotated Google client secret if the old one was ever shared.
+3. Deploy once to reserve the app URL. Open the app's **Settings → Secrets** and paste a TOML configuration based on `.streamlit/secrets.toml.example`. Set `[auth].redirect_uri` to `https://YOUR-APP-NAME.streamlit.app/oauth2callback`. Use your own Google OAuth client ID and secret.
 4. Add that same HTTPS callback URL to the Google OAuth web client's **Authorized redirect URIs**, save the client, then reboot the Community Cloud app.
 
 For the no-provider demo, keep `LLM_MOCK = "1"`. To use a real provider, add these root-level keys in Community Cloud **Secrets** and set mock mode to `"0"`:
@@ -50,11 +54,9 @@ The local SQLite database is suitable for a prototype demo and is not configured
 
 ## Security status and remaining work
 
-This project is not production-safe yet. Live model requests exclude free-text field notes and account emails, Streamlit elevated roles are synchronized from the configured email allowlists, and TOTP verification expires after 12 hours. Expo password registration is limited to manager-invited addresses while email verification is unavailable. These controls reduce risk but do not replace a production review.
+This is an educational prototype and is not production-safe yet. Live model requests exclude free-text field notes and account emails, Streamlit elevated roles are synchronized from the configured email allowlists, and TOTP verification expires after 12 hours. Expo password registration is limited to manager-invited addresses while email verification is unavailable. These controls reduce risk but do not replace a production review.
 
 Before public use, configure account recovery and email verification, shared server-side rate limiting and monitoring, HTTPS for the PHP API, a least-privilege database role, tested backup restoration, and a documented secret rotation process. The local XAMPP API is HTTP-only and should be used only on localhost or a trusted private network. Browser clients store their bearer token in localStorage, which is accessible to same-origin JavaScript; protect the app against script injection and prefer a server-managed secure cookie for a production web client.
-
-Credentials previously pasted into chat should be treated as compromised. Rotate the Google OAuth client secret, LLM provider key, and Supabase database password, then update local secrets, Community Cloud Secrets, the private PHP config, and any CI secrets. Rotate the Streamlit cookie secret only with an MFA migration/re-enrollment plan because the app also uses it to encrypt saved TOTP secrets; changing it without migration makes enrolled authenticator secrets unreadable.
 
 ## Shared Supabase database
 
