@@ -106,6 +106,12 @@ def init_db():
           logged_in_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE INDEX IF NOT EXISTS idx_login_audit_app_account_time
           ON login_audit_events(app_name,account_id,logged_in_at);
+        CREATE TABLE IF NOT EXISTS admin_audit_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor_email TEXT, action TEXT NOT NULL, target_email TEXT,
+          app_name TEXT NOT NULL DEFAULT 'streamlit'
+            CHECK(app_name IN ('streamlit','expo')),
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         """)
 
         # Bring forward data from the prototype's original SQLite table names.
@@ -317,4 +323,96 @@ def audit_log():
         rows = _execute(db, """SELECT id,plot_id,created_at AS ts,risk_bucket,recommendation,rationale,
           evidence_json,confidence,gated,human_decision,human_reason,cited_case_ids
           FROM field_decisions ORDER BY id DESC""").fetchall()
+    return [dict(row) for row in rows]
+
+
+def _table_exists_any(db, table):
+    if isinstance(db, sqlite3.Connection):
+        return _table_exists(db, table)
+    row = _execute(
+        db,
+        "SELECT 1 FROM information_schema.tables "
+        "WHERE table_schema='public' AND table_name=?",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
+def platform_stats():
+    """Super-admin counts across both sign-in systems. Metadata only:
+    never password hashes, salts, peppers or authenticator secrets."""
+    from datetime import datetime, timedelta, timezone
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    with connect() as db:
+        def count(sql, params=()):
+            return int(_execute(db, sql, params).fetchone()[0] or 0)
+        stats = {
+            "streamlit_accounts": count("SELECT COUNT(*) FROM auth_accounts"),
+            "streamlit_by_role": {
+                row["role"]: int(row["total"])
+                for row in _execute(
+                    db, "SELECT role,COUNT(*) AS total FROM auth_accounts GROUP BY role"
+                ).fetchall()
+            },
+            "authenticator_enrolled": count(
+                "SELECT COUNT(*) FROM auth_accounts WHERE totp_secret_enc IS NOT NULL"
+            ),
+            "pending_invites": count("SELECT COUNT(*) FROM inputer_invites"),
+            "logins_last_7d": count(
+                "SELECT COUNT(*) FROM login_audit_events WHERE logged_in_at>?",
+                (cutoff,),
+            ),
+            "expo_users": None,
+            "expo_by_role": {},
+            "expo_totp_enabled": None,
+        }
+        if _table_exists_any(db, "users"):
+            stats["expo_users"] = count("SELECT COUNT(*) FROM users")
+            stats["expo_by_role"] = {
+                row["role"]: int(row["total"])
+                for row in _execute(
+                    db, "SELECT role,COUNT(*) AS total FROM users GROUP BY role"
+                ).fetchall()
+            }
+            stats["expo_totp_enabled"] = count(
+                "SELECT COUNT(*) FROM users WHERE totp_enabled=1"
+            )
+        return stats
+
+
+def reset_authenticator(google_sub):
+    """Lost-authenticator recovery for a Streamlit (Google) account."""
+    with connect() as db:
+        cursor = _execute(
+            db,
+            "UPDATE auth_accounts SET totp_secret_enc=NULL WHERE google_sub=?",
+            (google_sub,),
+        )
+        return cursor.rowcount > 0
+
+
+def record_admin_action(actor_email, action, target_email=None, app_name="streamlit"):
+    if app_name not in {"streamlit", "expo"}:
+        raise ValueError("Unknown admin action source.")
+    with connect() as db:
+        if not _table_exists_any(db, "admin_audit_events"):
+            return
+        _execute(
+            db,
+            "INSERT INTO admin_audit_events(actor_email,action,target_email,app_name) "
+            "VALUES(?,?,?,?)",
+            (actor_email, action, target_email, app_name),
+        )
+
+
+def recent_admin_actions(limit=50):
+    with connect() as db:
+        if not _table_exists_any(db, "admin_audit_events"):
+            return []
+        rows = _execute(
+            db,
+            "SELECT actor_email,action,target_email,app_name,created_at "
+            "FROM admin_audit_events ORDER BY created_at DESC,id DESC LIMIT ?",
+            (max(1, min(int(limit), 500)),),
+        ).fetchall()
     return [dict(row) for row in rows]

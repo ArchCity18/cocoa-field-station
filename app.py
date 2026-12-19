@@ -315,7 +315,7 @@ def show_sidebar():
         st.caption("COCOA FIELD STATION")
         st.markdown("### Your workspace")
         role = st.session_state.get("auth_role", "user")
-        views = ["Plot monitor", "Decision journal"] + (["Account directory"] if role in {"manager", "admin", "administrator"} else [])
+        views = ["Plot monitor", "Decision journal"] + (["Account directory"] if role in {"manager", "admin", "administrator"} else []) + (["Super Admin"] if role == "administrator" else [])
         if st.session_state.get("workspace_view") not in views:
             st.session_state.workspace_view = views[0]
         st.radio(
@@ -432,6 +432,129 @@ def show_account_directory():
                         st.success(f"Removed inputer access for {target[1]}.")
                         st.rerun()
                     st.error("The selected inputer was not found or no longer has inputer access.")
+
+
+def show_super_admin():
+    """Platform owner view: counts, recovery actions and audit trail.
+
+    Metadata only — password hashes, salts, the pepper and authenticator
+    secrets are never displayed, to anyone.
+    """
+    role = st.session_state.get("auth_role")
+    if role != "administrator":
+        st.error("Administrator (super admin) role required.")
+        st.stop()
+    st.caption("PLATFORM  /  SUPER ADMIN")
+    st.title("Super Admin", icon=":material/admin_panel_settings:")
+    st.write(
+        "Every account across the Streamlit and mobile apps, plus recovery "
+        "actions. Passwords stay hashed (Argon2id + salt + pepper in the PHP "
+        "API; Google holds Streamlit passwords) and are never shown here."
+    )
+    stats = db.platform_stats()
+    top = st.columns(4)
+    top[0].metric("Streamlit accounts", stats["streamlit_accounts"], border=True)
+    top[1].metric(
+        "Mobile accounts",
+        stats["expo_users"] if stats["expo_users"] is not None else "—",
+        border=True,
+    )
+    top[2].metric("Authenticators enrolled", stats["authenticator_enrolled"], border=True)
+    top[3].metric("Sign-ins (7 days)", stats["logins_last_7d"], border=True)
+    second = st.columns(4)
+    second[0].metric("Pending invitations", stats["pending_invites"], border=True)
+    second[1].metric(
+        "Mobile 2FA on",
+        stats["expo_totp_enabled"] if stats["expo_totp_enabled"] is not None else "—",
+        border=True,
+    )
+    second[2].metric(
+        "Administrators",
+        stats["streamlit_by_role"].get("administrator", 0)
+        + stats["expo_by_role"].get("administrator", 0),
+        border=True,
+    )
+    second[3].metric(
+        "Admins + managers",
+        sum(stats["streamlit_by_role"].get(r, 0) + stats["expo_by_role"].get(r, 0)
+            for r in ("admin", "manager")),
+        border=True,
+    )
+
+    role_rows = []
+    for source, by_role in (("Streamlit", stats["streamlit_by_role"]),
+                            ("Mobile", stats["expo_by_role"])):
+        for role_name in ("inputer", "manager", "admin", "administrator",
+                          "viewer", "agronomist", "auditor"):
+            if by_role.get(role_name):
+                role_rows.append({"App": source, "Role": role_name,
+                                  "Accounts": by_role[role_name]})
+    if role_rows:
+        st.subheader("Accounts by role")
+        st.dataframe(pd.DataFrame(role_rows), hide_index=True, width="stretch")
+
+    records = db.auth_accounts()
+    st.subheader("Authenticator recovery")
+    st.write(
+        "For a Streamlit user who lost their phone: reset their authenticator "
+        "enrolment here. They sign in with Google again and scan a new QR code. "
+        "Mobile password recovery is self-service from the app's sign-in screen "
+        "(reset code by email), or sent by an administrator from the mobile "
+        "account directory."
+    )
+    enrolled = [row for row in records if row["authenticator"] == "Enrolled"]
+    if enrolled:
+        with st.form("reset_authenticator_form"):
+            target = st.selectbox(
+                "Account to reset",
+                enrolled,
+                format_func=lambda row: f"{row['name']} · {row['email']} ({row['role']})",
+            )
+            confirmed = st.checkbox(
+                "I verified this person's identity outside the app"
+            )
+            submitted = st.form_submit_button(
+                "Reset authenticator", type="secondary",
+                icon=":material/lock_reset:",
+            )
+        if submitted:
+            if not confirmed:
+                st.error("Confirm you verified their identity first.")
+            elif db.reset_authenticator(target["google_sub"]):
+                db.record_admin_action(
+                    st.user.get("email", ""),
+                    "authenticator_reset_by_admin",
+                    target["email"],
+                )
+                st.success(
+                    f"Authenticator reset for {target['email']}. "
+                    "They will connect a new one at next sign-in."
+                )
+                st.rerun()
+            else:
+                st.error("That account was not found.")
+    else:
+        st.info("No Streamlit accounts have an authenticator enrolled yet.")
+
+    st.subheader("Admin audit log")
+    actions = db.recent_admin_actions(50)
+    if actions:
+        st.dataframe(
+            pd.DataFrame([{
+                "When (UTC)": row["created_at"],
+                "Action": row["action"],
+                "By": row["actor_email"] or "self-service",
+                "Target": row["target_email"] or "—",
+                "App": row["app_name"],
+            } for row in actions]),
+            hide_index=True, width="stretch",
+        )
+    else:
+        st.caption(
+            "No super-admin or recovery actions recorded yet. On the shared "
+            "Supabase database, run backend/migrations/"
+            "006_super_admin_recovery_postgres.sql once to enable this log."
+        )
 
 
 def show_plot_picker():
@@ -665,5 +788,7 @@ if st.session_state.workspace_view == "Plot monitor":
     show_plot_monitor(st.session_state.selected_plot)
 elif st.session_state.workspace_view == "Decision journal":
     show_journal()
+elif st.session_state.workspace_view == "Super Admin":
+    show_super_admin()
 else:
     show_account_directory()
