@@ -45,6 +45,8 @@ export default function FieldWorkspace({ user, onLogout }) {
   const [users, setUsers] = useState([]);
   const [invites, setInvites] = useState([]);
   const [loginEvents, setLoginEvents] = useState([]);
+  const [superStats, setSuperStats] = useState(null);
+  const [adminAudit, setAdminAudit] = useState([]);
   const [inputerForm, setInputerForm] = useState({ name: '', email: '' });
   const [observationForm, setObservationForm] = useState({ date: new Date().toISOString().slice(0,10), rainfall_mm: '', humidity_pct: '', temp_c: '', days_since_last_spray: '', inspection_note: '' });
   const [reason, setReason] = useState('');
@@ -60,6 +62,13 @@ export default function FieldWorkspace({ user, onLogout }) {
     setUsers(directory.users || []);
     setInvites(directory.invites || []);
     setLoginEvents(audit.events || []);
+    if (user.role === 'administrator') {
+      try {
+        const sup = await request('/admin/super/stats', { auth: true });
+        setSuperStats(sup.stats || null);
+        setAdminAudit(sup.audit || []);
+      } catch { setSuperStats(null); }
+    }
   }
 
   const loadPlot = useCallback(async (id = plotId, windowDays = days) => {
@@ -130,6 +139,36 @@ export default function FieldWorkspace({ user, onLogout }) {
       Alert.alert('Inputer added', 'Ask this person to register with the invited Google/email address.');
     } catch (e) { setError(e.message); }
     finally { setBusy(false); }
+  }
+
+  async function superRecovery(email) {
+    setBusy(true); setError('');
+    try {
+      const result = await request('/admin/super/recovery', { method: 'POST', auth: true, body: { email } });
+      Alert.alert('Recovery sent', result.message);
+      await loadDirectory();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  async function superResetTotp(email) {
+    const run = async () => {
+      setBusy(true); setError('');
+      try {
+        const result = await request('/admin/super/reset-totp', { method: 'POST', auth: true, body: { email } });
+        Alert.alert('Authenticator reset', result.message);
+        await loadDirectory();
+      } catch (e) { setError(e.message); }
+      finally { setBusy(false); }
+    };
+    if (Platform.OS === 'web') {
+      if (globalThis.confirm(`Reset the authenticator for ${email}? Verify their identity first.`)) await run();
+      return;
+    }
+    Alert.alert('Reset authenticator?', `Verify ${email} outside the app first. They will connect a new authenticator at next sign-in.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Reset', style: 'destructive', onPress: run },
+    ]);
   }
 
   async function deleteInputer(email) {
@@ -234,9 +273,10 @@ export default function FieldWorkspace({ user, onLogout }) {
     </>}
 
     {view === 'Account directory' && <><Text style={s.kicker}>ROLE MANAGEMENT / ACCOUNTS</Text><Text style={s.pageTitle}>Account directory</Text><Text style={s.intro}>Access is assigned by role. Managers can add inputers; admins can remove inputers.</Text>
+      {user.role === 'administrator' && superStats && <View style={s.card}><Text style={s.cardTitle}>Super Admin</Text><Text style={s.muted}>Platform counts and recovery. Password hashes, salts and the pepper are never shown — recovery emails the user a one-time code.</Text><View style={s.metricRow}><View style={s.metricCard}><Text style={s.metricLabel}>TOTAL USERS</Text><Text style={s.metricBig}>{superStats.total_users}</Text></View><View style={s.metricCard}><Text style={s.metricLabel}>ACTIVE</Text><Text style={s.metricBig}>{superStats.active_users}</Text></View></View><View style={s.metricRow}><View style={s.metricCard}><Text style={s.metricLabel}>INPUTERS</Text><Text style={s.metricBig}>{superStats.by_role?.inputer || 0}</Text></View><View style={s.metricCard}><Text style={s.metricLabel}>MANAGERS</Text><Text style={s.metricBig}>{superStats.by_role?.manager || 0}</Text></View></View><View style={s.metricRow}><View style={s.metricCard}><Text style={s.metricLabel}>ADMINS</Text><Text style={s.metricBig}>{superStats.by_role?.admin || 0}</Text></View><View style={s.metricCard}><Text style={s.metricLabel}>ADMINISTRATORS</Text><Text style={s.metricBig}>{superStats.by_role?.administrator || 0}</Text></View></View><View style={s.metricRow}><View style={s.metricCard}><Text style={s.metricLabel}>2FA ON</Text><Text style={s.metricBig}>{superStats.totp_enabled}</Text></View><View style={s.metricCard}><Text style={s.metricLabel}>SIGN-INS · 7 DAYS</Text><Text style={s.metricBig}>{superStats.logins_last_7d}</Text></View></View>{adminAudit.length > 0 && <><Text style={[s.cardTitle,{marginTop:14}]}>Admin audit log</Text>{adminAudit.slice(0,10).map((item,index) => <View key={index} style={s.auditRow}><View style={{flex:1}}><Text style={s.journalPlot}>{item.action}</Text><Text style={s.muted}>{item.actor_email || 'self-service'} → {item.target_email || '—'}</Text></View><Text style={s.auditTime}>{formatLoginDate(item.created_at)}</Text></View>)}</>}</View>}
       {canManageInputers && <View style={s.card}><Text style={s.cardTitle}>Add an inputer</Text><Text style={s.muted}>They activate this invitation by registering with the same email.</Text><TextInput accessibilityLabel="Inputer name" value={inputerForm.name} onChangeText={(v) => setInputerForm((old) => ({ ...old, name: v }))} placeholder="Inputer name" style={s.reasonInput} /><TextInput accessibilityLabel="Inputer email" value={inputerForm.email} onChangeText={(v) => setInputerForm((old) => ({ ...old, email: v }))} placeholder="Inputer email" autoCapitalize="none" keyboardType="email-address" style={s.reasonInput} /><Pressable disabled={busy} onPress={addInputer} style={s.primaryButton}>{busy ? <ActivityIndicator color={C.paper} /> : <><Feather name="user-plus" size={15} color={C.paper} /><Text style={s.primaryButtonText}>Add inputer</Text></>}</Pressable></View>}
       {canViewAccountActivity && <><View style={s.card}><Text style={s.cardTitle}>Password storage and key handling</Text><Text style={s.muted}>Hashing algorithm — Argon2id. The PHP API verifies passwords using PHP’s password hashing functions.</Text><Text style={s.muted}>Salt — unique per password. PHP generates it automatically and includes it in the encoded password hash.</Text><Text style={s.muted}>Pepper — server-side secret. It is held in private server configuration and combined with the password before hashing.</Text><Text style={s.muted}>Google sign-in uses Google OIDC. Streamlit stores no Google password; Expo Google-linked accounts have no user-chosen local password.</Text><Text style={s.muted}>For security, this app never receives or displays password hashes, salt or pepper values, Google identity tokens, or authenticator secrets. Account ID is the application user ID; the system has no subscription or billing ID.</Text></View>
-      <Text style={[s.cardTitle,{marginTop:20}]}>Registered accounts</Text>{users.map((item) => <View key={item.id} style={s.accountRow}><View style={s.accountIcon}><Text style={s.accountInitial}>{item.name[0]?.toUpperCase()}</Text></View><View style={{ flex: 1 }}><Text style={s.journalPlot}>{item.name}</Text><Text style={s.muted}>{item.email}</Text><Text style={s.muted}>Account ID: {item.id} · Successful logins: {Number(item.login_count || 0)}</Text><Text style={s.muted}>Last login: {formatLoginDate(item.last_login_at)}</Text></View><Text style={s.roleTag}>{item.is_active ? item.role : 'inactive'}</Text>{canDeleteInputers && item.role === 'inputer' && item.is_active && <Pressable accessibilityRole="button" accessibilityLabel={`Delete inputer ${item.email}`} onPress={() => deleteInputer(item.email)} style={s.deleteButton}><Feather name="trash-2" size={15} color={C.red} /></Pressable>}</View>)}
+      <Text style={[s.cardTitle,{marginTop:20}]}>Registered accounts</Text>{users.map((item) => <View key={item.id} style={s.accountRow}><View style={s.accountIcon}><Text style={s.accountInitial}>{item.name[0]?.toUpperCase()}</Text></View><View style={{ flex: 1 }}><Text style={s.journalPlot}>{item.name}</Text><Text style={s.muted}>{item.email}</Text><Text style={s.muted}>Account ID: {item.id} · Successful logins: {Number(item.login_count || 0)}</Text><Text style={s.muted}>Last login: {formatLoginDate(item.last_login_at)}</Text><Text style={s.muted}>2FA: {item.totp_enabled ? 'on' : 'off'}{item.google_linked ? ' · Google account' : ''}</Text>{user.role === 'administrator' && item.is_active && <View style={{flexDirection:'row',gap:8,marginTop:8}}>{!item.google_linked && <Pressable accessibilityRole="button" onPress={() => superRecovery(item.email)} style={s.refreshButton}><Feather name="mail" size={13} color={C.green} /><Text style={s.refreshText}>Send reset code</Text></Pressable>}<Pressable accessibilityRole="button" onPress={() => superResetTotp(item.email)} style={s.refreshButton}><Feather name="key" size={13} color={C.green} /><Text style={s.refreshText}>Reset authenticator</Text></Pressable></View>}</View><Text style={s.roleTag}>{item.is_active ? item.role : 'inactive'}</Text>{canDeleteInputers && item.role === 'inputer' && item.is_active && <Pressable accessibilityRole="button" accessibilityLabel={`Delete inputer ${item.email}`} onPress={() => deleteInputer(item.email)} style={s.deleteButton}><Feather name="trash-2" size={15} color={C.red} /></Pressable>}</View>)}
       <Text style={[s.cardTitle,{marginTop:20}]}>Recent successful sign-ins</Text><Text style={s.muted}>Times are shown in your device’s local time. Only sign-ins completed after authenticator verification are counted.</Text>{loginEvents.length ? loginEvents.slice(0,20).map((item,index) => <View key={`${item.account_id}-${item.logged_in_at}-${index}`} style={s.auditRow}><View style={{flex:1}}><Text style={s.journalPlot}>{item.email}</Text><Text style={s.muted}>Account ID: {item.account_id}</Text></View><Text style={s.auditTime}>{formatLoginDate(item.logged_in_at)}</Text></View>) : <Text style={s.muted}>No successful sign-ins recorded yet.</Text>}<Pressable onPress={() => loadDirectory().catch((e) => setError(e.message))} style={s.refreshButton}><Feather name="refresh-cw" size={14} color={C.green} /><Text style={s.refreshText}>Refresh account activity</Text></Pressable></>}
       {!canViewAccountActivity && <Text style={s.muted}>Registered account details, sign-in history, and password storage information are restricted to Admin and Administrator roles.</Text>}
       {invites.length > 0 && <><Text style={[s.cardTitle,{marginTop:20}]}>Pending inputer invitations</Text>{invites.map((item) => <View key={item.email} style={s.accountRow}><View style={s.accountIcon}><Feather name="mail" size={15} color={C.green} /></View><View style={{ flex: 1 }}><Text style={s.journalPlot}>{item.name}</Text><Text style={s.muted}>{item.email}</Text></View><Text style={s.roleTag}>pending</Text>{canDeleteInputers && <Pressable accessibilityRole="button" onPress={() => deleteInputer(item.email)} style={s.deleteButton}><Feather name="trash-2" size={15} color={C.red} /></Pressable>}</View>)}</>}
