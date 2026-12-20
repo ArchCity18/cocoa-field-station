@@ -345,7 +345,10 @@ def platform_stats():
     cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
     with connect() as db:
         def count(sql, params=()):
-            return int(_execute(db, sql, params).fetchone()[0] or 0)
+            row = _execute(db, sql, params).fetchone()
+            # SQLite rows support indexing; psycopg dict_row does not.
+            value = list(row.values())[0] if isinstance(row, dict) else row[0]
+            return int(value or 0)
         stats = {
             "streamlit_accounts": count("SELECT COUNT(*) FROM auth_accounts"),
             "streamlit_by_role": {
