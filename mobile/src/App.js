@@ -19,7 +19,7 @@ export default function App() {
   const [screen, setScreen] = useState('welcome');
   const [previewPlot, setPreviewPlot] = useState('Plot A');
   const [mode, setMode] = useState('login');
-  const [form, setForm] = useState({ name: '', email: '', password: '', code: '' });
+  const [form, setForm] = useState({ name: '', email: '', password: '', code: '', token: '' });
   const [challenge, setChallenge] = useState(null);
   const [oauth, setOauth] = useState({});
   const [nativeGoogleReady, setNativeGoogleReady] = useState(false);
@@ -69,6 +69,13 @@ export default function App() {
       if (screen === 'totp') {
         const result = await request('/verify-totp', { method: 'POST', body: { challenge_id: challenge.challenge_id, code: form.code } });
         await saveToken(result.token); setUser(result.user); setScreen('home');
+      } else if (mode === 'forgot') {
+        const result = await request('/password/forgot', { method: 'POST', body: { email: form.email } });
+        setMode('reset'); Alert.alert('Check your email', result.message || 'If that email has a password account, a reset code is on its way.');
+      } else if (mode === 'reset') {
+        const result = await request('/password/reset', { method: 'POST', body: { token: form.token.trim(), password: form.password } });
+        setMode('login'); setForm((f) => ({ ...f, password: '', token: '' }));
+        Alert.alert('Password updated', result.message || 'Sign in with your new password and authenticator code.');
       } else if (mode === 'register') {
         await request('/register', { method: 'POST', body: { name: form.name, email: form.email, password: form.password } });
         setMode('login'); Alert.alert('Account created', 'Your account has the user role. Sign in and connect Google Authenticator.');
@@ -143,18 +150,21 @@ export default function App() {
   return <SafeAreaView style={s.safe}><StatusBar barStyle="dark-content" backgroundColor={C.cream} /><KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}><ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
     <Brand />
     {screen !== 'totp' && <Pressable onPress={() => setScreen('welcome')} style={s.backHome}><Feather name="arrow-left" size={15} color={C.green} /><Text style={s.backHomeText}>Back to welcome</Text></Pressable>}
-    <View style={s.hero}><Text style={s.kicker}>A MORE THOUGHTFUL WAY TO SIGN IN</Text><Text style={s.title}>{screen === 'totp' ? setup ? 'Set up your authenticator.' : 'One more step.' : mode === 'register' ? 'Join your field station.' : 'Welcome back.'}</Text><Text style={s.body}>{screen === 'totp' ? setup ? 'Scan this QR code in Google Authenticator, then enter the six-digit code it creates.' : 'Enter the current six-digit code from your authenticator app.' : mode === 'register' ? 'Create a secure account for your cocoa field workspace.' : 'Sign in securely to continue to your cocoa workspace.'}</Text></View>
-    {screen !== 'totp' && <View style={s.tabs}><Pressable onPress={() => { setMode('login'); setError(''); }} style={[s.tab, mode === 'login' && s.activeTab]}><Text style={[s.tabText, mode === 'login' && s.activeTabText]}>Sign in</Text></Pressable><Pressable onPress={() => { setMode('register'); setError(''); }} style={[s.tab, mode === 'register' && s.activeTab]}><Text style={[s.tabText, mode === 'register' && s.activeTabText]}>Create account</Text></Pressable></View>}
+    <View style={s.hero}><Text style={s.kicker}>A MORE THOUGHTFUL WAY TO SIGN IN</Text><Text style={s.title}>{screen === 'totp' ? setup ? 'Set up your authenticator.' : 'One more step.' : mode === 'register' ? 'Join your field station.' : mode === 'forgot' ? 'Forgot your password?' : mode === 'reset' ? 'Set a new password.' : 'Welcome back.'}</Text><Text style={s.body}>{screen === 'totp' ? setup ? 'Scan this QR code in Google Authenticator, then enter the six-digit code it creates.' : 'Enter the current six-digit code from your authenticator app.' : mode === 'register' ? 'Create a secure account for your cocoa field workspace.' : mode === 'forgot' ? 'Enter your account email and we will send a one-time reset code. Google accounts recover through Google instead.' : mode === 'reset' ? 'Paste the reset code from your email and choose a new password. The code works once and expires soon.' : 'Sign in securely to continue to your cocoa workspace.'}</Text></View>
+    {screen !== 'totp' && !['forgot','reset'].includes(mode) && <View style={s.tabs}><Pressable onPress={() => { setMode('login'); setError(''); }} style={[s.tab, mode === 'login' && s.activeTab]}><Text style={[s.tabText, mode === 'login' && s.activeTabText]}>Sign in</Text></Pressable><Pressable onPress={() => { setMode('register'); setError(''); }} style={[s.tab, mode === 'register' && s.activeTab]}><Text style={[s.tabText, mode === 'register' && s.activeTabText]}>Create account</Text></Pressable></View>}
     <View style={s.card}>
       {screen === 'totp' ? <><View style={s.cardIcon}><Feather name="key" size={19} color={C.green} /></View><Text style={s.cardTitle}>{setup ? 'Connect Google Authenticator' : 'Verify it’s you'}</Text>{setup && challenge?.otpauth_uri && <View style={s.qrBox}><QRCode value={challenge.otpauth_uri} size={180} /></View>}{setup && <><Text style={s.label}>Can’t scan? Enter this setup key manually</Text><Text selectable style={s.secret}>{challenge.secret}</Text><Text style={s.muted}>Setup expires in 10 minutes. Enter the code shown in your authenticator app to finish.</Text></>}<Field label="6-digit authenticator code" icon="hash" value={form.code} onChangeText={(v) => change('code', v.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" placeholder="000000" /></> : <>
+        {mode === 'reset' && <Field label="Reset code from your email" icon="key" value={form.token} onChangeText={(v) => change('token', v.trim())} autoCapitalize="none" placeholder="Paste the 64-character code" />}
         {mode === 'register' && <Field label="Your name" icon="user" value={form.name} onChangeText={(v) => change('name', v)} placeholder="e.g. Ama Mensah" />}
         <Field label="Email address" icon="mail" value={form.email} onChangeText={(v) => change('email', v)} keyboardType="email-address" autoCapitalize="none" placeholder="you@example.com" />
-        <Field label="Password" icon="lock" value={form.password} onChangeText={(v) => change('password', v)} secureTextEntry placeholder="At least 12 characters" />
+        {mode !== 'forgot' && <Field label={mode === 'reset' ? 'New password' : 'Password'} icon="lock" value={form.password} onChangeText={(v) => change('password', v)} secureTextEntry placeholder="At least 12 characters" />}
         {mode === 'register' && <Text style={s.helper}>Password sign-up requires a manager invitation until email verification is configured. New accounts start with the inputer role.</Text>}
       </>}
       {!!error && <View style={s.error}><Feather name="alert-circle" size={16} color={C.error} /><Text style={s.errorText}>{error}</Text></View>}
-      <Button title={screen === 'totp' ? setup ? 'Connect and continue' : 'Verify and continue' : mode === 'register' ? 'Create account' : 'Continue securely'} busy={busy} onPress={submit} />
+      <Button title={screen === 'totp' ? setup ? 'Connect and continue' : 'Verify and continue' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset code' : mode === 'reset' ? 'Set new password' : 'Continue securely'} busy={busy} onPress={submit} />
       {screen === 'totp' && <Pressable onPress={() => { setScreen('login'); setChallenge(null); setError(''); }}><Text style={s.back}>Back to sign in</Text></Pressable>}
+      {screen !== 'totp' && mode === 'login' && <Pressable onPress={() => { setMode('forgot'); setError(''); }}><Text style={s.back}>Forgot password?</Text></Pressable>}
+      {screen !== 'totp' && ['forgot','reset'].includes(mode) && <Pressable onPress={() => { setMode('login'); setError(''); }}><Text style={s.back}>Back to sign in</Text></Pressable>}
       {screen !== 'totp' && mode === 'login' && <><View style={s.divider}><Text style={s.dividerText}>OR</Text></View><Pressable accessibilityRole="button" disabled={!googleRequest || busy} onPress={finishGoogleSignIn} style={s.googleButton}><Text style={s.googleMark}>G</Text><Text style={s.googleText}>Continue with Google</Text></Pressable><Text style={s.googleNote}>Google sign-in also requires your authenticator code.</Text>{Platform.OS === 'web' && googleRequest?.redirectUri && <Text selectable style={s.googleSetup}>Web OAuth redirect URI: {googleRequest.redirectUri}</Text>}</>}
     </View>
     <View style={s.trust}><View style={s.trustItem}><Feather name="shield" size={15} color={C.leaf} /><Text style={s.trustText}>Protected access</Text></View><View style={s.trustItem}><Feather name="key" size={15} color={C.leaf} /><Text style={s.trustText}>Authenticator verification</Text></View></View>

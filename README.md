@@ -14,6 +14,61 @@ The app includes a deterministic mock recommender so the demo works without an A
 
 The Streamlit app uses Google OpenID Connect for identity and Google Authenticator TOTP as a second factor, with a 12-hour re-verification interval. The Expo assignment in [`mobile/`](mobile/) uses a React Native client and PHP API in [`backend/`](backend/); it supports invitation-only email/password or verified Google identity, TOTP, Argon2id password hashes with per-password salts and a private pepper, and four server-checked roles. Local development still works with SQLite and XAMPP MySQL. For the shared cloud setup, both server backends use Supabase PostgreSQL: plot observations and decisions are shared, while the two apps retain their separate sign-in records. See [`backend/supabase_schema.sql`](backend/supabase_schema.sql), [`mobile/README.md`](mobile/README.md), and the detailed assignment report in [`docs/Secure_Login_System_Implementation_Report.docx`](docs/Secure_Login_System_Implementation_Report.docx). This remains an educational prototype; see the security limitations below before public deployment.
 
+## Super Admin and account recovery
+
+The **administrator** role is the platform super admin. In Streamlit it gets
+a **Super Admin** workspace (account counts by role across both apps,
+authenticator enrolment, sign-ins, pending invitations); in the mobile
+account directory it sees the same counts plus per-account recovery actions.
+Every super-admin and recovery action is written to `admin_audit_events`.
+
+Recovery never reveals credentials — password hashes, salts, the pepper and
+authenticator secrets are not displayed to any role:
+
+- **Forgot password (mobile):** the sign-in screen emails a one-time reset
+  code (only its SHA-256 hash is stored, it expires in 30 minutes by
+  default, max 3 requests/hour/account). The response is identical whether
+  or not the email has an account. Google-linked accounts recover through
+  Google. Configure `mail_from` / `app_base_url` in `backend/config.php`
+  (or `recovery_delivery = 'log'` for local development, which writes the
+  code to the PHP error log only).
+- **Administrator-sent reset:** from the mobile directory, sends the same
+  code to the account holder; the administrator never sees it.
+- **Lost authenticator:** an administrator can reset a user's TOTP
+  enrolment (Streamlit Super Admin view, or mobile directory) after
+  verifying their identity outside the app. Existing sessions are ended
+  and the user connects a new authenticator at next sign-in.
+
+Existing databases: run `backend/migrations/006_super_admin_recovery_mysql.sql`
+(XAMPP) or `006_super_admin_recovery_postgres.sql` (Supabase) once.
+
+### Automatic backups
+
+`backend/backup.php` dumps the database (MySQL via `mysqldump`, PostgreSQL
+via `pg_dump`), compresses it, keeps the newest `backup_retention` files
+(default 7) and writes `last_backup.json`, which the Super Admin dashboard
+reads for status. It is CLI-only and refuses HTTP requests, because dumps
+contain password hashes — keep `backup_dir` outside the web root and never
+commit backup files.
+
+Schedule it daily. Windows Task Scheduler: create a task running
+`C:\xampp\php\php.exe` with argument
+`C:\xampp\htdocs\cocoa-security\backup.php` (adjust paths), or on Linux:
+
+```cron
+15 2 * * * php /path/to/backend/backup.php
+```
+
+Test a restore into a scratch database before trusting a backup.
+
+### Showing how passwords are stored
+
+The Super Admin dashboard includes a password-storage demonstration: the
+Argon2id encoded format broken into algorithm, cost parameters, salt and
+hash, where each part lives, and where the pepper is kept. It deliberately
+uses an illustrative example — real hashes, salts, the pepper and
+authenticator secrets are never displayed to any role.
+
 ## Setup
 
 Requires Python 3.11 or newer.
@@ -56,7 +111,7 @@ The local SQLite database is suitable for a prototype demo and is not configured
 
 This is an educational prototype and is not production-safe yet. Live model requests exclude free-text field notes and account emails, Streamlit elevated roles are synchronized from the configured email allowlists, and TOTP verification expires after 12 hours. Expo password registration is limited to manager-invited addresses while email verification is unavailable. These controls reduce risk but do not replace a production review.
 
-Before public use, configure account recovery and email verification, shared server-side rate limiting and monitoring, HTTPS for the PHP API, a least-privilege database role, tested backup restoration, and a documented secret rotation process. The local XAMPP API is HTTP-only and should be used only on localhost or a trusted private network. Browser clients store their bearer token in localStorage, which is accessible to same-origin JavaScript; protect the app against script injection and prefer a server-managed secure cookie for a production web client.
+Before public use, configure email verification, shared server-side rate limiting and monitoring, HTTPS for the PHP API, a least-privilege database role, tested backup restoration, and a documented secret rotation process. The local XAMPP API is HTTP-only and should be used only on localhost or a trusted private network. Browser clients store their bearer token in localStorage, which is accessible to same-origin JavaScript; protect the app against script injection and prefer a server-managed secure cookie for a production web client.
 
 ## Shared Supabase database
 

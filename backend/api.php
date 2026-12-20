@@ -155,13 +155,172 @@ if ($method === 'POST' && $path === '/logout') {
     echo json_encode(['ok' => true]); exit;
 }
 
+
+// Password recovery: a one-time token is emailed to the account holder.
+// Only its SHA-256 hash is stored. The response is identical whether or
+// not the email has a password account, so it cannot enumerate users.
+// Google-linked accounts recover through Google, not a local password.
+if ($method === 'POST' && $path === '/password/forgot') {
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $stmt = $pdo->prepare('SELECT id,email FROM users WHERE email=? AND is_active=1 AND google_sub IS NULL');
+        $stmt->execute([$email]); $account = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($account && !recovery_rate_limited($pdo, (int)$account['id'])) {
+            create_recovery_token($pdo, $config, $account);
+            admin_audit($pdo, null, 'password_recovery_requested', $email, 'expo');
+        }
+    }
+    echo json_encode(['ok' => true, 'message' => 'If that email has a password account, a reset code is on its way. It expires soon and can be used once.']); exit;
+}
+
+if ($method === 'POST' && $path === '/password/reset') {
+    $token = strtolower(trim((string)($body['token'] ?? '')));
+    $password = (string)($body['password'] ?? '');
+    if (!preg_match('/^[a-f0-9]{64}$/', $token)) { fail(422, 'Enter the reset code from your email.'); }
+    if (strlen($password) < 12 || strlen($password) > 1024) { fail(422, 'Use a password between 12 and 1024 characters.'); }
+    $pdo->beginTransaction();
+    $stmt = $pdo->prepare('SELECT t.id,t.user_id,u.email FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.consumed_at IS NULL AND t.expires_at>? AND u.is_active=1 FOR UPDATE');
+    $stmt->execute([hash('sha256', $token), gmdate('Y-m-d H:i:s')]); $reset = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$reset) { $pdo->rollBack(); fail(401, 'That reset code is invalid or has expired. Request a new one.'); }
+    $hash = password_hash($password . $config['pepper'], PASSWORD_ARGON2ID);
+    $pdo->prepare('UPDATE users SET password_hash=? WHERE id=?')->execute([$hash, $reset['user_id']]);
+    $pdo->prepare('UPDATE password_reset_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE user_id=? AND consumed_at IS NULL')->execute([$reset['user_id']]);
+    // A password change ends every existing API session for the account.
+    $pdo->prepare('DELETE FROM api_tokens WHERE user_id=?')->execute([$reset['user_id']]);
+    $pdo->commit();
+    admin_audit($pdo, null, 'password_reset_completed', $reset['email'], 'expo');
+    echo json_encode(['ok' => true, 'message' => 'Password updated. Sign in with your new password and authenticator code.']); exit;
+}
+
+// Super Admin (administrator role): platform counts and recovery actions.
+// Account metadata only — password hashes, salts, the pepper and
+// authenticator secrets are never returned by any endpoint.
+if ($method === 'GET' && $path === '/admin/super/stats') {
+    $user = require_user($pdo);
+    require_role($user, ['administrator']);
+    $cutoff = gmdate('Y-m-d H:i:s', time() - 7 * 86400);
+    $byRole = [];
+    foreach ($pdo->query('SELECT role,COUNT(*) AS total FROM users GROUP BY role')->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $byRole[$row['role']] = (int)$row['total'];
+    }
+    $count = fn(string $sql, array $params = []) => (function () use ($pdo, $sql, $params) {
+        $stmt = $pdo->prepare($sql); $stmt->execute($params); return (int)$stmt->fetchColumn();
+    })();
+    $stats = [
+        'total_users' => $count('SELECT COUNT(*) FROM users'),
+        'active_users' => $count('SELECT COUNT(*) FROM users WHERE is_active=1'),
+        'inactive_users' => $count('SELECT COUNT(*) FROM users WHERE is_active=0'),
+        'by_role' => $byRole,
+        'totp_enabled' => $count('SELECT COUNT(*) FROM users WHERE totp_enabled=1'),
+        'google_linked' => $count('SELECT COUNT(*) FROM users WHERE google_sub IS NOT NULL'),
+        'pending_invites' => $count('SELECT COUNT(*) FROM inputer_invites'),
+        'logins_last_7d' => $count('SELECT COUNT(*) FROM login_audit_events WHERE logged_in_at>?', [$cutoff]),
+        'recovery_requests_last_7d' => $count('SELECT COUNT(*) FROM password_reset_tokens WHERE created_at>?', [$cutoff]),
+    ];
+    $audit = $pdo->query('SELECT actor_email,action,target_email,app_name,created_at FROM admin_audit_events ORDER BY created_at DESC,id DESC LIMIT 50')->fetchAll(PDO::FETCH_ASSOC);
+    echo json_encode(['ok' => true, 'stats' => $stats, 'audit' => $audit]); exit;
+}
+
+if ($method === 'POST' && $path === '/admin/super/recovery') {
+    $user = require_user($pdo);
+    require_role($user, ['administrator']);
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) { fail(422, 'Choose a valid account email.'); }
+    $stmt = $pdo->prepare('SELECT id,email,google_sub FROM users WHERE email=? AND is_active=1');
+    $stmt->execute([$email]); $account = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$account) { fail(404, 'No active account matched that email.'); }
+    if (!empty($account['google_sub'])) { fail(409, 'That account signs in with Google, so it has no local password to reset.'); }
+    $sent = create_recovery_token($pdo, $config, $account);
+    admin_audit($pdo, $user['email'], 'password_recovery_sent_by_admin', $email, 'expo');
+    echo json_encode(['ok' => true, 'message' => $sent
+        ? 'Reset code sent to the account holder. You will not see it.'
+        : 'Reset code created, but email delivery is not configured on the server yet.']); exit;
+}
+
+if ($method === 'POST' && $path === '/admin/super/reset-totp') {
+    $user = require_user($pdo);
+    require_role($user, ['administrator']);
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) { fail(422, 'Choose a valid account email.'); }
+    $stmt = $pdo->prepare('SELECT id FROM users WHERE email=?');
+    $stmt->execute([$email]); $accountId = $stmt->fetchColumn();
+    if (!$accountId) { fail(404, 'No account matched that email.'); }
+    // Lost-authenticator recovery: clear enrolment and end all sessions.
+    // The user re-enrols on next sign-in after password/Google + identity.
+    $pdo->prepare('UPDATE users SET totp_secret_enc=NULL,totp_enabled=0 WHERE id=?')->execute([$accountId]);
+    $pdo->prepare('DELETE FROM api_tokens WHERE user_id=?')->execute([$accountId]);
+    $pdo->prepare('DELETE FROM login_challenges WHERE user_id=?')->execute([$accountId]);
+    admin_audit($pdo, $user['email'], 'authenticator_reset_by_admin', $email, 'expo');
+    echo json_encode(['ok' => true, 'message' => 'Authenticator reset. The user will connect a new one at next sign-in.']); exit;
+}
+
+
+// Password-storage demonstration for the administrator: shows HOW
+// credentials are stored, never the stored values. The example below
+// is a fixed illustration, not any user's hash.
+if ($method === 'GET' && $path === '/admin/super/password-storage') {
+    $user = require_user($pdo);
+    require_role($user, ['administrator']);
+    $stmt = $pdo->query("SELECT COUNT(*) AS total,
+        SUM(CASE WHEN google_sub IS NULL THEN 1 ELSE 0 END) AS password_accounts,
+        SUM(CASE WHEN google_sub IS NOT NULL THEN 1 ELSE 0 END) AS google_accounts
+        FROM users");
+    $counts = $stmt->fetch(PDO::FETCH_ASSOC);
+    echo json_encode(['ok' => true, 'storage' => [
+        'algorithm' => 'Argon2id (PHP password_hash / password_verify)',
+        'hash_location' => 'users.password_hash column — one encoded string per account',
+        'salt' => 'Random and unique per password, generated by PHP and embedded inside the encoded hash string. There is no separate salt column, and the salt is not secret by itself.',
+        'pepper' => 'A server-side secret in backend/config.php only. It is combined with the password before hashing, is never stored in the database, and is never returned by this API.',
+        'example_format' => '$argon2id$v=19$m=65536,t=4,p=1$<base64-salt>$<base64-hash>',
+        'example_parts' => [
+            'argon2id' => 'algorithm',
+            'v=19' => 'algorithm version',
+            'm=65536,t=4,p=1' => 'cost parameters (memory KB, iterations, threads)',
+            '<base64-salt>' => 'the unique per-password salt, stored here inside the string',
+            '<base64-hash>' => 'the resulting hash — the password itself is never stored',
+        ],
+        'verification' => 'At sign-in, PHP re-hashes the entered password with the stored salt and the server pepper, then compares. A database leak alone does not reveal passwords, and without the pepper the hashes cannot be attacked offline.',
+        'google_accounts' => 'Google-linked accounts have no user-chosen local password; Streamlit stores no password at all (Google OIDC).',
+        'password_accounts' => (int)($counts['password_accounts'] ?? 0),
+        'google_accounts_count' => (int)($counts['google_accounts'] ?? 0),
+        'never_shown' => 'Real hashes, salts, the pepper and authenticator secrets are not displayed to any role, including the administrator.',
+    ]]); exit;
+}
+
+// Backup status for the administrator. Backups are created by
+// backend/backup.php (CLI / scheduled task), never over HTTP, and
+// this endpoint returns metadata only — never backup contents,
+// which contain password hashes.
+if ($method === 'GET' && $path === '/admin/super/backups') {
+    $user = require_user($pdo);
+    require_role($user, ['administrator']);
+    $dir = backup_directory($config);
+    $manifestPath = $dir . DIRECTORY_SEPARATOR . 'last_backup.json';
+    $last = is_file($manifestPath)
+        ? json_decode((string)file_get_contents($manifestPath), true)
+        : null;
+    $files = [];
+    foreach (glob($dir . DIRECTORY_SEPARATOR . 'cocoa-backup-*.sql*') ?: [] as $file) {
+        $files[] = ['name' => basename($file), 'bytes' => filesize($file),
+                    'modified_at' => gmdate('Y-m-d H:i:s', filemtime($file)) . ' UTC'];
+    }
+    usort($files, fn($a, $b) => strcmp($b['name'], $a['name']));
+    echo json_encode(['ok' => true, 'backups' => [
+        'directory_configured' => is_dir($dir),
+        'retention' => max(1, (int)($config['backup_retention'] ?? 7)),
+        'last_backup' => $last,
+        'files' => array_slice($files, 0, 20),
+        'how_to_schedule' => 'Run backend/backup.php daily from Windows Task Scheduler or cron. See README.',
+    ]]); exit;
+}
+
 if ($method === 'GET' && $path === '/admin/users') {
     $user = require_user($pdo);
     require_role($user, ['manager','admin','administrator']);
     $canViewAccounts = in_array($user['role'], ['admin','administrator'], true);
     if ($canViewAccounts) {
         $idCast = $isPostgres ? 'CAST(u.id AS TEXT)' : 'CAST(u.id AS CHAR)';
-        $users = $pdo->query("SELECT u.id,name,email,role,is_active,created_at,
+        $users = $pdo->query("SELECT u.id,name,email,role,is_active,u.totp_enabled,(u.google_sub IS NOT NULL) AS google_linked,created_at,
             COALESCE(l.login_count,0) AS login_count,l.last_login_at
             FROM users u LEFT JOIN (
                 SELECT account_id,COUNT(*) AS login_count,MAX(logged_in_at) AS last_login_at
@@ -172,7 +331,7 @@ if ($method === 'GET' && $path === '/admin/users') {
         // Managers can manage invitations, but cannot enumerate registered users.
         $users = [];
     }
-    foreach ($users as &$account) { $account['is_active'] = (bool)$account['is_active']; }
+    foreach ($users as &$account) { $account['is_active'] = (bool)$account['is_active']; $account['totp_enabled'] = (bool)($account['totp_enabled'] ?? false); $account['google_linked'] = (bool)($account['google_linked'] ?? false); }
     unset($account);
     $invites = $pdo->query('SELECT email,name,invited_by,created_at FROM inputer_invites ORDER BY created_at DESC')->fetchAll(PDO::FETCH_ASSOC);
     echo json_encode(['ok' => true, 'users' => $users, 'invites' => $invites]); exit;
@@ -562,6 +721,56 @@ function rsa_jwk_pem(array $jwk): string {
     $algorithm = hex2bin('300d06092a864886f70d0101010500');
     $spki = der_element(0x30, $algorithm . der_element(0x03, "\0" . $rsa));
     return "-----BEGIN PUBLIC KEY-----\n" . chunk_split(base64_encode($spki), 64, "\n") . "-----END PUBLIC KEY-----\n";
+}
+
+
+function admin_audit(PDO $pdo, ?string $actorEmail, string $action, ?string $targetEmail, string $appName): void {
+    try {
+        $pdo->prepare('INSERT INTO admin_audit_events(actor_email,action,target_email,app_name) VALUES(?,?,?,?)')
+            ->execute([$actorEmail, $action, $targetEmail, $appName]);
+    } catch (Throwable $e) { /* Audit must never break authentication flows. */ }
+}
+
+function recovery_rate_limited(PDO $pdo, int $userId): bool {
+    $stmt = $pdo->prepare('SELECT COUNT(*) FROM password_reset_tokens WHERE user_id=? AND created_at>?');
+    $stmt->execute([$userId, gmdate('Y-m-d H:i:s', time() - 3600)]);
+    return (int)$stmt->fetchColumn() >= 3;
+}
+
+function create_recovery_token(PDO $pdo, array $config, array $account): bool {
+    $ttl = max(5, min(120, (int)($config['recovery_ttl_minutes'] ?? 30)));
+    $token = bin2hex(random_bytes(32));
+    // Only the newest code works.
+    $pdo->prepare('UPDATE password_reset_tokens SET consumed_at=CURRENT_TIMESTAMP WHERE user_id=? AND consumed_at IS NULL')
+        ->execute([$account['id']]);
+    $pdo->prepare('INSERT INTO password_reset_tokens(user_id,token_hash,expires_at) VALUES(?,?,?)')
+        ->execute([$account['id'], hash('sha256', $token), gmdate('Y-m-d H:i:s', time() + $ttl * 60)]);
+    return send_recovery_email($config, (string)$account['email'], $token, $ttl);
+}
+
+function send_recovery_email(array $config, string $email, string $token, int $ttlMinutes): bool {
+    $delivery = (string)($config['recovery_delivery'] ?? 'mail');
+    if ($delivery === 'log') {
+        // Local development only: the code goes to the server log, never
+        // to an API response or an admin screen.
+        error_log('[cocoa-field-station] Password reset code for ' . $email . ': ' . $token);
+        return true;
+    }
+    $from = trim((string)($config['mail_from'] ?? ''));
+    if ($from === '' || !filter_var($from, FILTER_VALIDATE_EMAIL)) return false;
+    $base = rtrim(trim((string)($config['app_base_url'] ?? '')), '/');
+    $link = $base !== '' ? "\nOpen the app and choose \"Forgot password\", or use this link:\n{$base}/?reset_token={$token}\n" : '';
+    $body = "A password reset was requested for your Cocoa Field Station account.\n\n"
+        . "Reset code: {$token}\n{$link}\n"
+        . "The code expires in {$ttlMinutes} minutes and can be used once. "
+        . "If you did not request this, ignore this email — your password has not changed.";
+    $headers = 'From: Cocoa Field Station <' . $from . ">\r\nContent-Type: text/plain; charset=utf-8";
+    return @mail($email, 'Cocoa Field Station password reset code', $body, $headers);
+}
+
+function backup_directory(array $config): string {
+    $dir = trim((string)($config['backup_dir'] ?? ''));
+    return $dir !== '' ? $dir : dirname(__DIR__) . DIRECTORY_SEPARATOR . 'backups';
 }
 
 function fail(int $status, string $message): never {
