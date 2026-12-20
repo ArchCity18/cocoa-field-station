@@ -42,6 +42,33 @@ authenticator secrets are not displayed to any role:
 Existing databases: run `backend/migrations/006_super_admin_recovery_mysql.sql`
 (XAMPP) or `006_super_admin_recovery_postgres.sql` (Supabase) once.
 
+### Automatic backups
+
+`backend/backup.php` dumps the database (MySQL via `mysqldump`, PostgreSQL
+via `pg_dump`), compresses it, keeps the newest `backup_retention` files
+(default 7) and writes `last_backup.json`, which the Super Admin dashboard
+reads for status. It is CLI-only and refuses HTTP requests, because dumps
+contain password hashes — keep `backup_dir` outside the web root and never
+commit backup files.
+
+Schedule it daily. Windows Task Scheduler: create a task running
+`C:\xampp\php\php.exe` with argument
+`C:\xampp\htdocs\cocoa-security\backup.php` (adjust paths), or on Linux:
+
+```cron
+15 2 * * * php /path/to/backend/backup.php
+```
+
+Test a restore into a scratch database before trusting a backup.
+
+### Showing how passwords are stored
+
+The Super Admin dashboard includes a password-storage demonstration: the
+Argon2id encoded format broken into algorithm, cost parameters, salt and
+hash, where each part lives, and where the pepper is kept. It deliberately
+uses an illustrative example — real hashes, salts, the pepper and
+authenticator secrets are never displayed to any role.
+
 ## Setup
 
 Requires Python 3.11 or newer.
