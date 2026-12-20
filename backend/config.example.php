@@ -26,6 +26,12 @@ return [
     'app_base_url' => '', // e.g. https://your-app.example.com
     'recovery_delivery' => 'mail', // 'mail' or 'log' (local dev only)
     'recovery_ttl_minutes' => 30,
+    // Automatic backups (backend/backup.php). Keep backup_dir outside
+    // the web root: dumps contain password hashes.
+    'backup_dir' => '', // empty = ../backups next to backend/
+    'backup_retention' => 7,
+    'mysqldump_path' => 'C:\\xampp\\mysql\\bin\\mysqldump.exe',
+    'pg_dump_path' => 'pg_dump',
     // Optional OpenAI-compatible endpoint. Keep its API key only in private config.php.
     'llm_enabled' => false,
     'llm_base_url' => '', // Example: https://provider.example/v1
