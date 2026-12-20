@@ -56,7 +56,15 @@ if ($driver === 'pgsql') {
     $command = [$tool, '--no-owner', '--no-privileges', '-f', $target, $dsn];
     $env = null;
 } else {
-    $tool = (string)($config['mysqldump_path'] ?? 'mysqldump');
+    $tool = (string)($config['mysqldump_path'] ?? '');
+    if ($tool === '' || !is_file($tool)) {
+        // Find XAMPP's mysqldump automatically on Windows.
+        $candidates = ['C:\\xampp\\mysql\\bin\\mysqldump.exe', 'mysqldump'];
+        $tool = 'mysqldump';
+        foreach ($candidates as $candidate) {
+            if (is_file($candidate)) { $tool = $candidate; break; }
+        }
+    }
     $command = [
         $tool,
         '--host=' . ($config['db_host'] ?? '127.0.0.1'),
